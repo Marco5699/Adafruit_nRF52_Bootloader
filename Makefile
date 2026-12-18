@@ -458,6 +458,14 @@ vpath %.S $(ASM_PATHS)
 
 OBJECTS = $(C_OBJECTS) $(ASM_OBJECTS)
 
+# Rebuild version-stamped objects whenever GIT_VERSION or SoftDevice metadata changes
+VERSION_STAMP := $(BUILD)/version.stamp
+VERSION_SIG := $(GIT_VERSION)|$(_VER_MAJ).$(_VER_MIN).$(_VER_PAT)|$(SD_NAME)|$(SD_VERSION)
+VERSION_OBJECTS = $(filter $(OBJECTS), $(addprefix $(BUILD)/, main.o ghostfat.o screen.o dfu_transport_ble.o))
+ifeq ($(filter clean print-%,$(MAKECMDGOALS)),)
+_ := $(shell $(PYTHON) -c "import pathlib, sys; p = pathlib.Path(sys.argv[1]); v = sys.argv[2] + '\n'; p.parent.mkdir(parents=True, exist_ok=True); (p.is_file() and p.read_text() == v) or p.write_text(v)" "$(VERSION_STAMP)" "$(VERSION_SIG)")
+endif
+
 INC_PATHS = $(addprefix -I,$(IPATH))
 
 #------------------------------------------------------------------------------
@@ -489,17 +497,22 @@ linkermap: $(BUILD)/$(OUT_NAME).out
 	@linkermap -v $<.map
 
 # Create objects from C SRC files
-$(BUILD)/%.o: %.c
+$(BUILD)/%.o: %.c | $(BUILD)
 	@echo CC $(notdir $<)
 	@$(CC) $(CFLAGS) $(INC_PATHS) -c -o $@ $<
 
+$(VERSION_STAMP): | $(BUILD)
+	@$(PYTHON) -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2] + '\n')" "$@" "$(VERSION_SIG)"
+
+$(VERSION_OBJECTS): $(VERSION_STAMP)
+
 # Assemble files
-$(BUILD)/%.o: %.S
+$(BUILD)/%.o: %.S | $(BUILD)
 	@echo AS $(notdir $<)
 	@$(CC) -x assembler-with-cpp $(ASFLAGS) $(INC_PATHS) -c -o $@ $<
 
 # Link
-$(BUILD)/$(OUT_NAME).out: $(BUILD) $(OBJECTS)
+$(BUILD)/$(OUT_NAME).out: $(OBJECTS) | $(BUILD)
 	@echo LD $(notdir $@)
 	@$(CC) -o $@ $(LDFLAGS) $(OBJECTS) -Wl,--start-group $(LIBS) -Wl,--end-group
 	@$(SIZE) $@

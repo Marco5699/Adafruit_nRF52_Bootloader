@@ -8,9 +8,10 @@ DFU via serial/CDC requires the standalone [Nordic nrfutil](https://www.nordicse
 
 ```bash
 # Download the latest nrfutil for Linux
-curl -LO https://developer.nordicsemi.com/.pc-tools/nrfutil/x64-linux/nrfutil
+curl --fail --location --show-error https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/x86_64-unknown-linux-gnu/nrfutil -o nrfutil
 chmod +x nrfutil
 sudo mv nrfutil /usr/local/bin/
+nrfutil install nrf5sdk-tools
 ```
 
 ## Supported Boards
@@ -74,6 +75,68 @@ On the Nordic PCA10059 Dongle board, `DFU` is connected to the white button.
 There is an adjacent ground pad.
 
 For other boards, please check the board definition for details.
+
+### Crash recovery protocol
+
+This fork uses three additional `GPREGRET` values, without a RAM dump or flash
+counter. `GPREGRET2` is not used.
+
+| Value | Meaning |
+| --- | --- |
+| `0xE1` | First consecutive watchdog reset; retry the application |
+| `0xE2` | Second consecutive watchdog reset; retry the application |
+| `0xE3` | Fatal error or third watchdog reset; remain in recovery DFU |
+
+The bootloader owns the watchdog count. `RESETREAS.DOG` advances it, while
+`RESETREAS.LOCKUP` or an application's `0xE3` request enters recovery immediately.
+A plain software-reset request is not a crash. Non-watchdog resets and explicit
+DFU requests end the watchdog streak. Applications acknowledge 60 seconds of
+healthy operation by clearing only `0xE1`/`0xE2`, with interrupt exclusion; they
+must never clear a pending fatal, OTA, or ordinary DFU request.
+
+The bootloader consumes only the DOG/LOCKUP reset-cause bits. Applications use
+`0xE1`/`0xE2` to reconstruct the watchdog cause before processing their remaining
+reset flags. Hardware fault recovery takes priority over SKIP and OTA diagnostic
+breadcrumbs sharing `GPREGRET`; non-fault resets preserve unknown markers.
+
+Recovery uses the existing board-selected USB/serial/BLE transport without the
+ordinary DFU startup timeout. `0xE3` survives aborts, inactivity, and resets in
+recovery. It is cleared only at a valid application handoff after a completed
+update or the board's explicit DFU-exit action. Committed SoftDevice/bootloader
+updates retain their required completion path. A bootloader-only UF2 update does
+not acknowledge recovery; install the application or explicitly exit afterward.
+A full power cycle permits another attempt. Recovery does not automatically
+return to the application on battery and still consumes power.
+
+New applications may be installed without updating a legacy bootloader. This
+bootloader advertises recovery support by writing `0x52435631` to
+`NRF_TIMER2->CC[1]` immediately before a real application handoff, after teardown
+and SoftDevice disable. `CC[0]` remains the unmodified bootloader version.
+Applications capture and clear the one-shot token at `PRE_KERNEL_1` priority 0,
+before ESB takes TIMER2, and use a non-retained cached capability thereafter.
+Normal hardware/system resets clear TIMER registers; GPREGRET is not a capability
+signal, and version numbers are not used to infer support.
+
+Without the exact token, including before capability capture, applications use
+the existing `0x57` fatal-DFU request instead of `0xE3`. Tracker firmware retains
+its application-side three-WDT counter and 60-second healthy acknowledgment in
+this mode. It must not interpret or clear arbitrary `0xE1`/`0xE2` values as retry
+states. Legacy bootloaders retain their existing DFU timeout and LOCKUP behavior;
+they cannot provide this bootloader's untimed recovery or pre-application WDT
+counting. Existing ordinary DFU magic values remain unchanged.
+
+Updating only the bootloader while keeping an old application is still
+unsupported: old applications do not acknowledge the new watchdog count or
+reconstruct consumed reset causes. Update the application before or together
+with the bootloader.
+
+For Zephyr/NCS applications, disable the NCS-provided strong fatal handler
+(`CONFIG_RESET_ON_FATAL_ERROR=n`), retain `CONFIG_REBOOT=y`, and provide an
+application handler that writes `0xE3` only after capability detection (otherwise
+`0x57`), executes a data synchronization barrier, and resets. Do not depend on
+logging, locks, storage, or stack scanning in this
+path. A hard hang still requires an active hardware watchdog to cause a reset.
+This protocol does not preserve application logs or implement crash dumps.
 
 ### Making your own UF2
 
